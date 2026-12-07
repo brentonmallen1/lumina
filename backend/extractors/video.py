@@ -4,6 +4,7 @@ Accepts common video formats: mp4, mkv, avi, mov, wmv, flv, m4v, webm.
 """
 
 import asyncio
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -39,7 +40,9 @@ class VideoExtractor:
                 enhanced.unlink(missing_ok=True)
 
     def _strip_audio(self, file_path: Path) -> Path:
-        tmp = Path(tempfile.mktemp(suffix=".mp3"))
+        fd, name = tempfile.mkstemp(suffix=".mp3")
+        os.close(fd)
+        tmp = Path(name)
         try:
             subprocess.run(
                 [

@@ -63,29 +63,30 @@ async def handle_transcribe(job: dict) -> dict | None:
 
         pipeline = AudioPipeline()
         processed_path = await asyncio.to_thread(
-            pipeline.run_sync, str(audio_path), opts
+            pipeline.run_sync, audio_path, opts
         )
-        processed_path = Path(processed_path)
 
-    # Transcribe
-    db.update_job_status(job_id, "running", "Transcribing...")
-    logger.info(f"Job {job_id}: Transcribing {processed_path}")
+    try:
+        # Transcribe
+        db.update_job_status(job_id, "running", "Transcribing...")
+        logger.info(f"Job {job_id}: Transcribing {processed_path}")
 
-    engine = await asyncio.to_thread(get_engine)
-    if engine is None:
-        raise RuntimeError("Transcription engine not loaded")
+        engine = await asyncio.to_thread(get_engine)
+        if engine is None:
+            raise RuntimeError("Transcription engine not loaded")
 
-    # Run transcription in thread pool. Engines take only the path (language
-    # comes from the engine's configuration); Canary/Qwen return plain text.
-    raw = await asyncio.to_thread(engine.transcribe, str(processed_path))
-    result = raw if isinstance(raw, dict) else {"text": raw or "", "segments": []}
-
-    # Clean up enhanced temp file if different from original
-    if processed_path != audio_path and processed_path.exists():
-        try:
-            processed_path.unlink()
-        except Exception as e:
-            logger.warning(f"Failed to clean up temp file: {e}")
+        # Run transcription in thread pool. Engines take only the path (language
+        # comes from the engine's configuration); Canary/Qwen return plain text.
+        raw = await asyncio.to_thread(engine.transcribe, str(processed_path))
+        result = raw if isinstance(raw, dict) else {"text": raw or "", "segments": []}
+    finally:
+        # Clean up the enhanced temp file even when transcription fails, so
+        # large WAVs don't pile up in the container's /tmp.
+        if processed_path != audio_path:
+            try:
+                processed_path.unlink(missing_ok=True)
+            except Exception as e:
+                logger.warning(f"Failed to clean up temp file: {e}")
 
     return {
         "result": result.get("text", ""),
@@ -134,7 +135,7 @@ async def handle_enhance(job: dict) -> dict | None:
 
     pipeline = AudioPipeline()
     output_path = await asyncio.to_thread(
-        pipeline.run_sync, str(audio_path), opts
+        pipeline.run_sync, audio_path, opts
     )
 
     # Move output to cache directory with job_id prefix
