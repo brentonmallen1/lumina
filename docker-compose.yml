@@ -33,6 +33,9 @@ services:
       HF_HOME:              /models/hf
       # openai-whisper downloads .pt files here (separate from HF cache).
       WHISPER_DOWNLOAD_ROOT: /models/whisper
+      # Torch hub (Demucs) and ClearVoice enhancement weights.
+      TORCH_HOME:           /models/torch
+      CLEARVOICE_HOME:      /models/clearvoice
       # ── App data ──────────────────────────────────────────────────────────
       # SQLite database and other persistent app data (settings, job history).
       DATA_DIR:             /data

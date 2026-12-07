@@ -102,4 +102,4 @@ All **deploy**, read by Docker Compose or the container on every start.
 | `DOCKER_TAG` | `latest` | Tag used by `just release`. |
 | `TZ` | `UTC` | Container timezone. |
 
-Inside the image, `DATA_DIR=/data`, `AUDIO_CACHE_DIR=/cache/audio`, `HF_HOME=/models/hf`, `WHISPER_DOWNLOAD_ROOT=/models/whisper` and `TORCH_HOME=/models/torch` are preset to match those mounts. You only need to change them for unusual layouts.
+Inside the image, `DATA_DIR=/data`, `AUDIO_CACHE_DIR=/cache/audio`, `HF_HOME=/models/hf`, `WHISPER_DOWNLOAD_ROOT=/models/whisper`, `TORCH_HOME=/models/torch` and `CLEARVOICE_HOME=/models/clearvoice` are preset to match those mounts. You only need to change them for unusual layouts.

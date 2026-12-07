@@ -24,6 +24,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from .models import make_clearvoice
+
 
 @dataclass
 class EnhancementOptions:
@@ -56,6 +58,9 @@ def _new_temp_file(suffix: str) -> Path:
     """Create an empty temp file and return its path (mktemp is race-prone)."""
     fd, name = tempfile.mkstemp(suffix=suffix)
     os.close(fd)
+    # mkstemp makes the file 0600 and tools that overwrite it keep that mode;
+    # the final output ends up in the shared cache volume, so use normal perms.
+    os.chmod(name, 0o644)
     return Path(name)
 
 
@@ -217,12 +222,7 @@ class AudioPipeline:
 
     def _denoise(self, inp: Path, out: Path) -> None:
         """Speech enhancement via ClearVoice (MossFormer2_SE_48K)."""
-        try:
-            from clearvoice import ClearVoice
-        except ImportError:
-            raise RuntimeError("clearvoice package not installed. Install with: uv add clearvoice")
-
-        cv = ClearVoice(task='speech_enhancement', model_names=['MossFormer2_SE_48K'])
+        cv = make_clearvoice('speech_enhancement')
         output_wav = cv(input_path=str(inp), online_write=False)
         cv.write(output_wav, output_path=str(out))
 
@@ -262,12 +262,7 @@ class AudioPipeline:
     def _separate(self, inp: Path, out: Path) -> None:
         """Separate overlapping speakers via ClearVoice (MossFormer2_SS_16K).
         Outputs the first (dominant) separated speaker."""
-        try:
-            from clearvoice import ClearVoice
-        except ImportError:
-            raise RuntimeError("clearvoice package not installed. Install with: uv add clearvoice")
-
-        cv = ClearVoice(task='speech_separation', model_names=['MossFormer2_SS_16K'])
+        cv = make_clearvoice('speech_separation')
 
         with tempfile.TemporaryDirectory() as tmpdir:
             cv(input_path=str(inp), online_write=True, output_path=tmpdir)
@@ -285,12 +280,7 @@ class AudioPipeline:
 
     def _upsample(self, inp: Path, out: Path) -> None:
         """Audio super-resolution to 48kHz via ClearVoice (MossFormer2_SR_48K)."""
-        try:
-            from clearvoice import ClearVoice
-        except ImportError:
-            raise RuntimeError("clearvoice package not installed. Install with: uv add clearvoice")
-
-        cv = ClearVoice(task='speech_super_resolution', model_names=['MossFormer2_SR_48K'])
+        cv = make_clearvoice('speech_super_resolution')
         output_wav = cv(input_path=str(inp), online_write=False)
         cv.write(output_wav, output_path=str(out))
 
