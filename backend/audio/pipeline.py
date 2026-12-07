@@ -16,6 +16,7 @@ Two interfaces are provided:
 """
 
 import asyncio
+import os
 import shutil
 import subprocess
 import tempfile
@@ -51,6 +52,13 @@ class EnhancementOptions:
         )
 
 
+def _new_temp_file(suffix: str) -> Path:
+    """Create an empty temp file and return its path (mktemp is race-prone)."""
+    fd, name = tempfile.mkstemp(suffix=suffix)
+    os.close(fd)
+    return Path(name)
+
+
 # Sync status callback: (phase, detail) → None
 SyncStatusCallback = Callable[[str, str], None]
 
@@ -76,7 +84,7 @@ class AudioPipeline:
         current = input_path
 
         def mk_tmp(suffix: str = ".wav") -> Path:
-            p = Path(tempfile.mktemp(suffix=suffix))
+            p = _new_temp_file(suffix)
             tmp_files.append(p)
             return p
 
@@ -147,7 +155,7 @@ class AudioPipeline:
         current = input_path
 
         def mk_tmp(suffix: str = ".wav") -> Path:
-            p = Path(tempfile.mktemp(suffix=suffix))
+            p = _new_temp_file(suffix)
             tmp_files.append(p)
             return p
 

@@ -17,6 +17,8 @@ frontend/.vite/
 backend/cache/
 backend/data/
 backend/static/
+# ClearVoice downloads model weights to ./checkpoints (hundreds of MB).
+backend/checkpoints/
 
 # ── Sensitive files ───────────────────────────────────────────────────────────
 .env

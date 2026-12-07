@@ -860,6 +860,7 @@ def _run_enhancement(
             _jobs[job_id]["status"]        = "enhancing"
             _jobs[job_id]["status_detail"] = detail
 
+    enhanced: Path | None = None
     try:
         pipeline = AudioPipeline()
         enhanced = pipeline.run_sync(audio_path, options, _status)
@@ -868,7 +869,10 @@ def _run_enhancement(
             # Move the temp enhanced file to a stable location in the cache
             enhanced_name = f"{job_id}_enhanced{enhanced.suffix}"
             enhanced_path = AUDIO_CACHE / enhanced_name
-            enhanced.rename(enhanced_path)
+            # shutil.move, not Path.rename: the temp dir and the cache are
+            # often on different filesystems (e.g. a Docker volume), where
+            # rename fails with EXDEV.
+            shutil.move(str(enhanced), str(enhanced_path))
         else:
             # No-op enhancement — serve the original
             enhanced_path = audio_path
@@ -893,6 +897,9 @@ def _run_enhancement(
 
     except Exception as exc:
         traceback.print_exc()
+        # Don't leave the pipeline's temp output behind if the move failed.
+        if enhanced is not None and enhanced != audio_path:
+            enhanced.unlink(missing_ok=True)
         with _lock:
             _jobs[job_id]["status"] = "error"
             _jobs[job_id]["error"]  = str(exc) or repr(exc)

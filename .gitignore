@@ -1,6 +1,7 @@
 .env
 volumes/
 backend/cache/
+backend/checkpoints/
 backend/static/
 __pycache__/
 *.pyc
