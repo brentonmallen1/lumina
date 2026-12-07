@@ -786,5 +786,23 @@ export function createBatchJobs(req: BatchJobRequest): Promise<{
   });
 }
 
+/** One queued job per file (audio, video, PDF or text). */
+export function createUploadJobs(
+  files: File[],
+  jobType: string,
+  config: Record<string, unknown> = {},
+): Promise<{ batch_id: string | null; job_count: number; jobs: PersistentJob[] }> {
+  const form = new FormData();
+  files.forEach(f => form.append('files', f));
+  form.append('job_type', jobType);
+  form.append('config', JSON.stringify(config));
+  return request('/api/jobs/upload', { method: 'POST', body: form });
+}
+
+/** The file a finished job produced (enhanced audio, downloaded media). */
+export function getJobOutputUrl(jobId: string): string {
+  return `/api/jobs/${jobId}/output`;
+}
+
 // ── Extraction Cache API ───────────────────────────────────────────────────
 

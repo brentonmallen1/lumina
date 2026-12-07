@@ -147,3 +147,79 @@ def test_feed_timestamp_parsing():
 def test_feed_url_must_be_http(client):
     r = client.post("/api/feeds", json={"url": "/etc/passwd"})
     assert r.status_code in (400, 503)  # 503 when feed deps are missing
+
+
+# ── Jobs: file uploads ───────────────────────────────────────────────────────
+
+def test_upload_jobs_store_files_in_cache(client):
+    files = [
+        ("files", ("talk.mp3", b"ID3fake", "audio/mpeg")),
+        ("files", ("paper.pdf", b"%PDF-1.4", "application/pdf")),
+        ("files", ("notes.md", b"# Notes\nhello", "text/markdown")),
+    ]
+    r = client.post("/api/jobs/upload", files=files, data={"job_type": "summarize", "config": '{"mode": "key_points"}'})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["job_count"] == 3 and body["batch_id"]
+    by_title = {j["source_title"]: j for j in body["jobs"]}
+
+    audio = by_title["talk.mp3"]
+    assert audio["source_type"] == "audio" and audio["config"]["mode"] == "key_points"
+    assert audio["input_file"].startswith("uploads/")
+    assert (main.AUDIO_CACHE / audio["input_file"]).read_bytes() == b"ID3fake"
+    assert by_title["paper.pdf"]["source_type"] == "pdf"
+
+    text = by_title["notes.md"]
+    assert text["source_type"] == "text" and text["input_file"] is None
+    assert text["config"]["extracted_text"] == "# Notes\nhello"
+
+
+def test_upload_jobs_reject_wrong_kind_and_missing_options(client):
+    pdf = [("files", ("paper.pdf", b"%PDF", "application/pdf"))]
+    assert client.post("/api/jobs/upload", files=pdf, data={"job_type": "transcribe"}).status_code == 400
+    assert client.post("/api/jobs/upload", files=pdf, data={"job_type": "download"}).status_code == 400
+    mp3 = [("files", ("a.mp3", b"x", "audio/mpeg"))]
+    r = client.post("/api/jobs/upload", files=mp3, data={"job_type": "enhance", "config": '{"enhancement": {}}'})
+    assert r.status_code == 400
+    r = client.post("/api/jobs/upload", files=mp3,
+                    data={"job_type": "enhance", "config": '{"enhancement": {"denoise": true}}'})
+    assert r.status_code == 200 and r.json()["jobs"][0]["input_file"].startswith("uploads/")
+
+
+def test_upload_jobs_enforce_size_limit(client):
+    _set(max_upload_size_mb=1)
+    big = [("files", ("big.wav", b"0" * (1024 * 1024 + 1), "audio/wav"))]
+    assert client.post("/api/jobs/upload", files=big, data={"job_type": "transcribe"}).status_code == 413
+    assert not any((main.AUDIO_CACHE / "uploads").glob("*/big.wav"))
+
+
+def test_job_output_download(client):
+    job = db.create_job(job_type="enhance", source_title="interview.m4a")
+    out = main.AUDIO_CACHE / f"{job['id']}_enhanced.wav"
+    out.write_bytes(b"RIFF")
+    db.update_job_status(job["id"], "running")
+    db.complete_job(job["id"], result="ok", output_file=out.name)
+    r = client.get(f"/api/jobs/{job['id']}/output")
+    assert r.status_code == 200 and r.content == b"RIFF"
+    assert "interview_enhanced.wav" in r.headers["content-disposition"]
+
+    sneaky = db.create_job(job_type="download")
+    db.update_job_status(sneaky["id"], "running")
+    db.complete_job(sneaky["id"], result="ok", output_file="../../etc/passwd")
+    assert client.get(f"/api/jobs/{sneaky['id']}/output").status_code == 404
+
+
+def test_purge_sweeps_stale_upload_dirs_but_keeps_active_ones(client):
+    import os, time
+    _set(audio_cache_ttl_hours=1)
+    old = time.time() - 7200
+    stale = main.AUDIO_CACHE / "uploads" / "stale"
+    active = main.AUDIO_CACHE / "uploads" / "active"
+    for d in (stale, active):
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "a.mp3").write_bytes(b"x")
+        os.utime(d, (old, old))
+    job = db.create_job(job_type="transcribe", input_file="uploads/active/a.mp3")
+    db.update_job_status(job["id"], "queued")
+    main._purge_old_audio()
+    assert not stale.exists() and active.exists()

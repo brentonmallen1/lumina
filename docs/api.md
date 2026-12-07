@@ -60,6 +60,8 @@ YouTube and URL summaries from the UI, transcriptions, and podcast episodes run 
 |---|---|---|
 | `POST` | `/api/jobs` | Create a job: `{job_type, source_type, source_ref, source_title?, config}`. Types: `summarize`, `extract`, `transcribe`, `enhance`, `download`, `feed_episode`. |
 | `POST` | `/api/jobs/batch` | `{urls: [...], job_type?, config?}` |
+| `POST` | `/api/jobs/upload` | Multipart: `files` (one or more), `job_type` (`summarize`, `extract`, `transcribe`, `enhance`), `config` (JSON string, e.g. `{"enhancement": {"denoise": true}}`). One job per file. |
+| `GET` | `/api/jobs/{job_id}/output` | Download the file a finished job produced (enhanced audio, downloaded media). |
 | `GET` | `/api/jobs` | List jobs. Results are previews (2,000 chars, `result_truncated`); filter with `status`, `type`, `batch_id`, `limit`. |
 | `GET` | `/api/jobs/{id}` | Full job, including `result_meta` (reasoning, warnings, source text). While running, `result` holds the partial output. |
 | `GET` | `/api/jobs/active` | `{running, queued}` counts. |
