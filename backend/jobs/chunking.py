@@ -5,8 +5,9 @@ Splits long audio files into manageable chunks for parallel processing.
 
 import asyncio
 import logging
+import os
+import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 
 import db
@@ -16,6 +17,20 @@ logger = logging.getLogger(__name__)
 CHUNK_DURATION_SECONDS = 10 * 60  # 10 minutes
 OVERLAP_SECONDS = 30
 CHUNK_THRESHOLD_SECONDS = 30 * 60  # 30 minutes
+
+
+def _cache_base() -> Path:
+    return Path(os.getenv("AUDIO_CACHE_DIR", Path(__file__).parent.parent / "cache" / "audio"))
+
+
+def chunk_dir_for(parent_job_id: str) -> Path:
+    """Chunks live in the audio cache (not /tmp) so queued chunk jobs survive a restart."""
+    return _cache_base() / "chunks" / parent_job_id
+
+
+def cleanup_chunks(parent_job_id: str) -> None:
+    """Delete a parent job's chunk files. Call once all its chunk jobs have finished."""
+    shutil.rmtree(chunk_dir_for(parent_job_id), ignore_errors=True)
 
 
 async def get_audio_duration(audio_path: Path) -> float:
@@ -89,7 +104,32 @@ async def create_chunk_jobs(
 
     logger.info(f"Chunking {audio_path.name} ({duration:.0f}s) into segments")
 
-    chunk_dir = Path(tempfile.mkdtemp(prefix="chunks_"))
+    chunk_dir = chunk_dir_for(parent_job_id)
+    chunk_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        chunk_ids = await _split_into_chunk_jobs(
+            parent_job_id, audio_path, config, duration, chunk_dir
+        )
+    except BaseException:
+        cleanup_chunks(parent_job_id)
+        raise
+
+    db.update_job_status(
+        parent_job_id,
+        "running",
+        f"Processing {len(chunk_ids)} chunks",
+    )
+
+    return chunk_ids
+
+
+async def _split_into_chunk_jobs(
+    parent_job_id: str,
+    audio_path: Path,
+    config: dict,
+    duration: float,
+    chunk_dir: Path,
+) -> list[str]:
     chunk_ids = []
     start = 0
     chunk_num = 0
@@ -111,7 +151,8 @@ async def create_chunk_jobs(
             },
             source_type="file",
             source_ref=audio_path.name,
-            input_file=str(chunk_path),
+            # Relative to the audio cache, like every other job input.
+            input_file=str(chunk_path.relative_to(_cache_base())),
             parent_job_id=parent_job_id,
         )
         chunk_ids.append(chunk_job["id"])
@@ -119,12 +160,6 @@ async def create_chunk_jobs(
 
         start = end - OVERLAP_SECONDS
         chunk_num += 1
-
-    db.update_job_status(
-        parent_job_id,
-        "running",
-        f"Processing {len(chunk_ids)} chunks",
-    )
 
     return chunk_ids
 

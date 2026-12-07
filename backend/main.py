@@ -26,6 +26,9 @@ if "WHISPER_DOWNLOAD_ROOT" not in os.environ:
 # TORCH_HOME — used by older demucs versions / torch.hub downloads
 if "TORCH_HOME" not in os.environ:
     os.environ["TORCH_HOME"] = str(_CACHE_BASE / "models" / "torch")
+# ClearVoice (denoise / separate / upsample) weights — see audio/models.py
+if "CLEARVOICE_HOME" not in os.environ:
+    os.environ["CLEARVOICE_HOME"] = str(_CACHE_BASE / "models" / "clearvoice")
 # ──────────────────────────────────────────────────────────────────────────
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
@@ -181,10 +184,14 @@ def _purge_old_audio() -> None:
     if ttl <= 0:
         return
     in_use: set[str] = set()
+    in_use_dirs: set[tuple[str, ...]] = set()   # e.g. ("uploads", "<id>")
     for job in db.get_jobs_by_status(["pending", "queued", "running"]):
         if job.get("input_file"):
-            in_use.add(Path(job["input_file"]).name)
-            in_use.add(Path(job["input_file"]).stem + ".json")
+            p = Path(job["input_file"])
+            in_use.add(p.name)
+            in_use.add(p.stem + ".json")
+            if len(p.parts) > 2:
+                in_use_dirs.add(p.parts[:2])
     with _lock:
         for session in _pipeline_sessions.values():
             for key in ("original_file", "current_file"):
@@ -195,10 +202,21 @@ def _purge_old_audio() -> None:
     cutoff = time.time() - (ttl * 3600)
     for f in list(AUDIO_CACHE.iterdir()):
         try:
-            if f.name not in in_use and f.stat().st_mtime < cutoff:
+            if f.is_file() and f.name not in in_use and f.stat().st_mtime < cutoff:
                 f.unlink(missing_ok=True)
         except OSError:
             pass
+    # Per-job folders: Jobs-page uploads and long-audio chunks.
+    for sub in ("uploads", "chunks"):
+        root = AUDIO_CACHE / sub
+        if not root.is_dir():
+            continue
+        for d in list(root.iterdir()):
+            try:
+                if (sub, d.name) not in in_use_dirs and d.stat().st_mtime < cutoff:
+                    shutil.rmtree(d, ignore_errors=True)
+            except OSError:
+                pass
 
 
 # Finished jobs and extraction-cache entries are kept for 30 days.
@@ -1184,6 +1202,157 @@ async def create_batch_jobs(
         "job_count": len(jobs),
         "jobs": jobs,
     }
+
+
+_JOB_VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".m4v", ".webm"}
+_JOB_TEXT_EXTENSIONS  = {".txt", ".md", ".markdown"}
+
+# Which uploaded file kinds each job type accepts.
+_JOB_UPLOAD_KINDS = {
+    "summarize":  {"audio", "video", "pdf", "text"},
+    "extract":    {"audio", "video", "pdf"},
+    "transcribe": {"audio"},
+    "enhance":    {"audio"},
+}
+
+
+def _upload_kind(suffix: str) -> str | None:
+    if suffix in ALLOWED_EXTENSIONS:
+        return "audio"
+    if suffix in _JOB_VIDEO_EXTENSIONS:
+        return "video"
+    if suffix == ".pdf":
+        return "pdf"
+    if suffix in _JOB_TEXT_EXTENSIONS:
+        return "text"
+    return None
+
+
+async def _stream_upload_to(file: UploadFile, dest: Path, max_bytes: int) -> None:
+    """Write an upload to dest in 1 MB chunks, enforcing max_bytes (0 = no limit)."""
+    size = 0
+    try:
+        with open(dest, "wb") as out:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if max_bytes and size > max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"{file.filename}: larger than the {max_bytes // (1024 * 1024)} MB upload limit",
+                    )
+                out.write(chunk)
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
+
+
+@app.post("/api/jobs/upload")
+async def create_upload_jobs(
+    files:    list[UploadFile] = File(...),
+    job_type: str              = Form("summarize"),
+    config:   str              = Form("{}"),
+    _: bool = Depends(verify_auth),
+):
+    """Create one queued job per uploaded file (audio, video, PDF or text).
+
+    Files are stored under the audio cache in uploads/<id>/ so the regular
+    audio-cache housekeeping removes them once they're no longer in use.
+    """
+    from jobs import get_worker
+
+    if job_type not in _JOB_UPLOAD_KINDS:
+        raise HTTPException(status_code=400, detail=f"Job type {job_type!r} doesn't take file uploads")
+    if not files:
+        raise HTTPException(status_code=400, detail="No files provided")
+    try:
+        job_config = json.loads(config or "{}")
+        if not isinstance(job_config, dict):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(status_code=400, detail="config must be a JSON object")
+
+    allowed = _JOB_UPLOAD_KINDS[job_type]
+    kinds: list[str] = []
+    for f in files:
+        kind = _upload_kind(Path(f.filename or "").suffix.lower())
+        if kind not in allowed:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{f.filename}: not supported for {job_type} jobs",
+            )
+        kinds.append(kind)
+
+    if job_type == "enhance":
+        enh = job_config.get("enhancement") or {}
+        if not any(enh.get(k) for k in ("normalize", "denoise", "isolate", "upsample")):
+            raise HTTPException(status_code=400, detail="Pick at least one enhancement option")
+
+    max_bytes = int(_settings.get("max_upload_size_mb", "500") or 0) * 1024 * 1024
+    batch_id = str(uuid.uuid4()) if len(files) > 1 else None
+    created: list[dict] = []
+    worker = get_worker()
+
+    for f, kind in zip(files, kinds):
+        name = _sanitize_filename(f.filename or "upload")
+        title = Path(f.filename or name).name
+        cfg = dict(job_config)
+        input_file: str | None = None
+
+        if kind == "text":
+            # Small enough to carry in the job config; nothing to keep on disk.
+            raw = await f.read(max_bytes + 1 if max_bytes else -1)
+            if max_bytes and len(raw) > max_bytes:
+                raise HTTPException(status_code=413, detail=f"{f.filename}: too large")
+            cfg["extracted_text"] = raw.decode("utf-8", errors="replace")
+            cfg["source_meta"] = {"title": Path(title).stem}
+            source_type, source_ref = "text", title
+        else:
+            upload_dir = AUDIO_CACHE / "uploads" / str(uuid.uuid4())
+            upload_dir.mkdir(parents=True, exist_ok=True)
+            dest = upload_dir / name
+            try:
+                await _stream_upload_to(f, dest, max_bytes)
+            except BaseException:
+                shutil.rmtree(upload_dir, ignore_errors=True)
+                raise
+            input_file = str(dest.relative_to(AUDIO_CACHE))
+            source_type, source_ref = kind, str(dest)
+
+        job = db.create_job(
+            job_type=job_type,
+            config=cfg,
+            source_type=source_type,
+            source_ref=source_ref,
+            source_title=title,
+            input_file=input_file,
+            batch_id=batch_id,
+        )
+        created.append(job)
+        if worker:
+            worker.enqueue(job["id"])
+        else:
+            db.fail_job(job["id"], "Job worker not available")
+
+    return {"batch_id": batch_id, "job_count": len(created), "jobs": created}
+
+
+@app.get("/api/jobs/{job_id}/output")
+async def download_job_output(job_id: str, _: bool = Depends(verify_auth)):
+    """Download the file a job produced (enhanced audio, downloaded media)."""
+    job = db.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    name = job.get("output_file")
+    if not name:
+        raise HTTPException(status_code=404, detail="This job has no output file")
+    path = (AUDIO_CACHE / name).resolve()
+    if not path.is_relative_to(AUDIO_CACHE.resolve()) or not path.is_file():
+        raise HTTPException(status_code=404, detail="Output file no longer available")
+    # Drop the "<job_id>_" prefix for the saved name.
+    download_name = path.name.removeprefix(f"{job_id}_")
+    if job.get("type") == "enhance" and job.get("source_title"):
+        download_name = f"{Path(job['source_title']).stem}_enhanced{path.suffix}"
+    return FileResponse(path, filename=download_name)
 
 
 @app.delete("/api/jobs/batch/{batch_id}")

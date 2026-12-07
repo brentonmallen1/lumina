@@ -143,7 +143,8 @@ ENV DATA_DIR=/data \
     AUDIO_CACHE_DIR=/cache/audio \
     HF_HOME=/models/hf \
     WHISPER_DOWNLOAD_ROOT=/models/whisper \
-    TORCH_HOME=/models/torch
+    TORCH_HOME=/models/torch \
+    CLEARVOICE_HOME=/models/clearvoice
 
 # ── Application source ────────────────────────────────────────────────────────
 COPY backend/ .
